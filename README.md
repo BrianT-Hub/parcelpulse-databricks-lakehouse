@@ -1,46 +1,49 @@
 # ParcelPulse
 
-ParcelPulse is an end-to-end Databricks data engineering portfolio project for parcel delivery analytics. It migrates an analyst-oriented pandas workflow into a parameterized lakehouse pipeline with incremental ingestion, deterministic deduplication, governed Gold tables, automated quality gates, and environment-aware deployment.
+ParcelPulse turns overlapping parcel delivery files into governed Databricks Gold marts for carrier performance, delivery SLA coverage, and transportation spend. An Amazon MWAA DAG validates a dated S3 batch, runs the Databricks Lakeflow Job, and publishes a success marker only after the Job passes its quality gate. The demo uses synthetic data.
 
-The cloud demo uses fully synthetic data. Proprietary source records, local anonymization secrets, and generated datasets are not stored in this repository.
+[Cloud validation case study](orchestration/README.md#cloud-validation-case-study) · [Dashboard](#executive-dashboard) · [Local checks](#local-checks) · [Deployment and cleanup](infra/README.md)
+
+## Verified cloud demo
+
+| Check | Observed result |
+|---|---|
+| Airflow | All 4 tasks succeeded in one manually triggered MWAA run. |
+| Databricks | The run matched the deployed Job and batch parameters, returned `SUCCESS`, and completed its final Quality Gate task. |
+| S3 | A versioned `_SUCCESS.json` linked the Airflow run, Databricks run, and batch. |
+| AWS cleanup | Terraform destroyed 24 MWAA runtime resources. AWS checks confirmed the MWAA environment and NAT Gateway were absent and the Elastic IP was released. |
+
+The daily `06:00 UTC` schedule was restored and the DAG version was verified in S3 after the demo. The cloud execution evidence above covers the manual trigger.
 
 ## Architecture
 
 ```text
-11 overlapping TSV windows + 7 lookup files
-                     |
-                     v
-Bronze -- Auto Loader, file metadata, rescued data, Delta snapshots
-                     |
-                     v
-Silver -- safe typing, quarantine, deduplication, reference joins,
-          SLA eligibility, holiday-aware business-day calculations
-                     |
-                     v
-Gold   -- parcel fact, monthly business summary, carrier performance
-                     |
-          +----------+-----------+
-          |                      |
-          v                      v
-Unity Catalog governance    Databricks AI/BI dashboard
-column masks + lineage      executive + carrier views
-                     |
-                     v
-Lakeflow Jobs DAG -- quality gate -- DAB dev/test/prod targets
+Synthetic TSV + _READY.json  ->  Amazon S3
+                                    |
+                                    v
+                         Amazon MWAA / Airflow
+                    wait -> validate -> run -> publish
+                                         |       |
+                                         |       +-> S3 _SUCCESS.json
+                                         v           after Job success
+                               Databricks Lakeflow Job
+                     Bronze -> Silver -> Gold -> Governance -> Quality Gate
+                                          |
+                                          +-> Unity Catalog + AI/BI dashboard
 ```
+
+Airflow handles scheduling, batch readiness, and cross-system status. Lakeflow Jobs runs the five Databricks notebook tasks. Terraform separates the durable S3 and Databricks foundation from the temporary MWAA environment and networking.
 
 ## What the project demonstrates
 
-- Incremental file ingestion with Auto Loader `availableNow`, schema tracking, checkpoints, source metadata, and rescued-data monitoring.
-- Idempotent handling of overlapping delivery windows using `PACKAGE_GUID` and deterministic source precedence.
-- Explicit type validation and quarantine reasons instead of silently dropping malformed rows.
-- Seven cleaned reference datasets with key uniqueness and match-coverage checks.
-- Correct SLA semantics: missing promises are not counted as on time, and actual transit excludes weekends and configured holidays.
-- Delta Gold marts with additive numerator and denominator measures for trustworthy BI aggregation.
-- Unity Catalog column masks for carrier name, carrier codes, mapped carrier, and service level.
-- A fail-fast quality gate containing 13 reconciliation, uniqueness, completeness, and governance checks.
-- A five-task Serverless Lakeflow Jobs DAG deployed through Databricks Declarative Automation Bundles.
-- Isolated `dev`, `test`, and `prod` bundle targets mapped to separate Unity Catalog catalogs.
+| Capability | Where to review it |
+|---|---|
+| Batch contract and cross-system orchestration | [Airflow DAG](orchestration/dags/parcelpulse_mwaa.py) and [READY manifest validator](orchestration/dags/parcelpulse/manifest.py) |
+| Incremental ingestion and deterministic deduplication | [Auto Loader and checkpoint handling](src/notebooks/01_bronze_ingestion.py) and [Silver transformation](src/notebooks/02_silver_transformation.py) |
+| SLA coverage, carrier metrics, and data quality | [Gold marts](src/notebooks/03_gold_marts.py), [Unity Catalog masks](src/notebooks/04_governance_controls.py), and [13-check Quality Gate](src/notebooks/05_quality_gate.py) |
+| Service principal, access control, and environment isolation | [Databricks Bundle targets](databricks.yml), [Lakeflow Job](resources/parcelpulse_job.yml), and [Terraform roots](infra/README.md) |
+
+The Gold marts keep SLA numerators and denominators additive so BI can aggregate rates correctly. Missing delivery promises stay outside the measured SLA population. The transformation uses business days for actual transit and quarantines invalid records with explicit reasons.
 
 ## Synthetic demo results
 
@@ -50,7 +53,7 @@ Lakeflow Jobs DAG -- quality gate -- DAB dev/test/prod targets
 | `test` | 2 | 71,000 | 54,000 | Five-task DAG succeeded |
 | `prod` | Deployment target defined | - | - | Intentionally not released yet |
 
-The dev dataset has a landing amplification of `1.808x`, intentionally created by overlapping source windows. This makes the deduplication and idempotency behavior observable rather than theoretical.
+These are historical Databricks demo results for the `dev` and `test` targets. The `dev` windows intentionally overlap and produce a `1.808x` ratio of landed rows to unique parcels.
 
 ## Project evidence
 
@@ -98,17 +101,38 @@ governance_controls
 quality_gate
 ```
 
-Every notebook accepts the same `catalog_name` job parameter. DAB targets supply `parcelpulse_dev`, `parcelpulse_test`, or `parcelpulse_prod`, so the code does not contain environment-specific table names.
+Every notebook accepts the same `catalog_name` job parameter. The Job also
+accepts backward-compatible `source_volume_name` and `batch_id` parameters.
+Existing targets continue to use the managed `landing` volume and legacy
+checkpoint paths; the `mwaa` target uses the read-only `s3_landing` external
+volume and isolated checkpoint state.
 
 ## Repository layout
 
 ```text
-databricks.yml                  Bundle targets and environment variables
-resources/parcelpulse_job.yml  Lakeflow Job and task dependencies
-src/notebooks/                 Bronze, Silver, Gold, governance, quality gate
+databricks.yml                   Bundle targets and environment variables
+resources/parcelpulse_job.yml   Lakeflow Job and task dependencies
+src/notebooks/                  Bronze, Silver, Gold, governance, quality gate
+orchestration/dags/             MWAA DAG and pure manifest validator
+orchestration/requirements/     Airflow provider pins and constraints
+infra/bootstrap/                Encrypted versioned Terraform state bucket
+infra/foundation/               S3, IAM, secrets, budget, Unity Catalog objects
+infra/mwaa-runtime/             Ephemeral VPC, single NAT, and MWAA environment
+scripts/upload_s3_batch.py      Upload data first and READY last
+tests/                          Manifest and Airflow DAG contract tests
 ```
 
 Local-only source files, lookup inputs, generated outputs, preparation utilities, assessment notes, credentials, CLI binaries, and DAB state are excluded through `.gitignore`.
+
+## Local checks
+
+From the repository root with Python 3.12:
+
+```shell
+python -m unittest tests.test_manifest tests.test_security_contract
+```
+
+These tests exercise READY manifest validation and check the repository's security configuration contracts. [GitHub Actions](.github/workflows/static-validation.yml) also compiles Python, validates the three Terraform roots with the backend disabled, and parses the DAG with its pinned Airflow version and providers. The [local Airflow instructions](orchestration/README.md#local-parsing-environment) cover DAG parsing with Docker.
 
 ## Bundle workflow
 
@@ -121,6 +145,17 @@ databricks bundle run parcelpulse_pipeline --target dev
 ```
 
 Use `--target test` for the isolated integration dataset. Production is intentionally a separate release decision rather than an automatic consequence of a successful development run.
+
+For the S3/MWAA extension, follow [infra/README.md](infra/README.md) and
+[orchestration/README.md](orchestration/README.md). Deploy `bootstrap` and
+`foundation` first, complete the two-pass Unity Catalog trust setup, deploy the
+`mwaa` DAB target, store the OAuth connection and Job ID in Secrets Manager,
+and create `mwaa-runtime` only for a short evidence session. Destroy the runtime
+afterward so MWAA, NAT Gateway, and public IPv4 charges stop.
+
+The runtime intentionally uses one NAT Gateway for a low-cost portfolio demo.
+That is not a highly available topology; a production design should use one NAT
+per Availability Zone.
 
 ## Dashboard and governance
 

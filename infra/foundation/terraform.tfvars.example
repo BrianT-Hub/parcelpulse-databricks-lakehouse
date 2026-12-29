@@ -1,0 +1,8 @@
+databricks_host    = "https://dbc-example.cloud.databricks.com"
+databricks_profile = "parcelpulse"
+budget_alert_email = "you@example.com"
+uc_master_role_arn = "arn:aws:iam::<DATABRICKS-ACCOUNT-ID>:role/<UNITY-CATALOG-MASTER-ROLE>"
+
+# First apply: leave null. Then copy the
+# uc_storage_credential_external_id output here and apply again.
+uc_external_id = null
