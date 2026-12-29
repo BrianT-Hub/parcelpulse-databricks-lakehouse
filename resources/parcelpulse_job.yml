@@ -11,6 +11,10 @@ resources:
       parameters:
         - name: catalog_name
           default: ${var.catalog_name}
+        - name: source_volume_name
+          default: ${var.source_volume_name}
+        - name: batch_id
+          default: ${var.batch_id}
 
       tasks:
         - task_key: bronze_ingestion

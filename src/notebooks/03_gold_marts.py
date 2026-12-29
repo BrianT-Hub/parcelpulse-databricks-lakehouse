@@ -11,6 +11,7 @@ allowed_catalogs = {
     "parcelpulse_dev",
     "parcelpulse_test",
     "parcelpulse_prod",
+    "parcelpulse_mwaa",
 }
 
 if catalog not in allowed_catalogs:
@@ -123,6 +124,7 @@ spark.sql(
         _source_file_name,
         _source_window_start,
         _source_window_end,
+        _orchestration_batch_id,
         _ingested_at,
         _silver_processed_at,
         _enriched_at,
@@ -448,4 +450,3 @@ summary_validation = spark.sql(
 display(summary_validation)
 
 # COMMAND ----------
-

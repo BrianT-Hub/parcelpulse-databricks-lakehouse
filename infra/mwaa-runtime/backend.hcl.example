@@ -1,0 +1,5 @@
+bucket       = "parcelpulse-ACCOUNT_ID-us-east-1-tfstate"
+key          = "parcelpulse/mwaa-runtime/terraform.tfstate"
+region       = "us-east-1"
+use_lockfile = true
+encrypt      = true

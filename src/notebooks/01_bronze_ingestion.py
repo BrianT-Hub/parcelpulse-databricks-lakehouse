@@ -6,30 +6,67 @@ dbutils.widgets.text(
     "parcelpulse_dev",
     "Target catalog"
 )
+dbutils.widgets.text(
+    "source_volume_name",
+    "landing",
+    "Source Unity Catalog volume"
+)
+dbutils.widgets.text(
+    "batch_id",
+    "manual",
+    "Orchestrator batch identifier"
+)
 
 catalog = dbutils.widgets.get("catalog_name").strip().lower()
+source_volume_name = (
+    dbutils.widgets.get("source_volume_name").strip().lower()
+)
+batch_id = dbutils.widgets.get("batch_id").strip()
 
 allowed_catalogs = {
     "parcelpulse_dev",
     "parcelpulse_test",
     "parcelpulse_prod",
+    "parcelpulse_mwaa",
+}
+
+allowed_source_volumes = {
+    "landing",
+    "s3_landing",
 }
 
 if catalog not in allowed_catalogs:
     raise ValueError(
         f"Invalid catalog_name: {catalog}."
-        f"Allowed values: {sorted(allowed_catalogs)}"    
+        f"Allowed values: {sorted(allowed_catalogs)}"
     )
 
-source_path = f"/Volumes/{catalog}/bronze/landing/parcel_windows"
+if source_volume_name not in allowed_source_volumes:
+    raise ValueError(
+        f"Invalid source_volume_name: {source_volume_name}. "
+        f"Allowed values: {sorted(allowed_source_volumes)}"
+    )
+
+if not batch_id:
+    raise ValueError("batch_id must not be blank.")
+
+source_path = (
+    f"/Volumes/{catalog}/bronze/{source_volume_name}/parcel_windows"
+)
 state_path = f"/Volumes/{catalog}/ops/pipeline_state"
 
-schema_path = f"{state_path}/schemas/parcel_raw"
-checkpoint_path = f"{state_path}/checkpoints/parcel_raw"
+state_namespace = (
+    "parcel_raw"
+    if source_volume_name == "landing"
+    else f"parcel_raw_{source_volume_name}"
+)
+schema_path = f"{state_path}/schemas/{state_namespace}"
+checkpoint_path = f"{state_path}/checkpoints/{state_namespace}"
 target_table = f"{catalog}.bronze.parcel_raw"
 
 print(f"Catalog:      {catalog}")
 print(f"Source:       {source_path}")
+print(f"Batch:        {batch_id}")
 print(f"Checkpoint:   {checkpoint_path}")
 print(f"Target:       {target_table}")
 
@@ -42,6 +79,7 @@ bronze_stream = (
     .option("header","true")
     .option("sep", "\t")
     .option("encoding", "UTF-8")
+    .option("pathGlobFilter", "*.tsv")
     .option("cloudFiles.schemaLocation", schema_path)
     .option("cloudFiles.schemaEvolutionMode", "addNewColumns")
     .option("rescuedDataColumn", "_rescued_data")
@@ -54,6 +92,7 @@ bronze_stream = (
         F.col("_metadata.file_modification_time").alias(
             "_source_file_modified_at"
         ),
+        F.lit(batch_id).alias("_orchestration_batch_id"),
         F.current_timestamp().alias("_ingested_at")
     )
 )
@@ -95,7 +134,9 @@ display(bronze_metrics)
 
 from pyspark.sql import functions as F
 
-lookup_source_path = f"/Volumes/{catalog}/bronze/landing/lookups"
+lookup_source_path = (
+    f"/Volumes/{catalog}/bronze/{source_volume_name}/lookups"
+)
 
 lookup_files = {
     "account_filters": "account_filters.tsv",
@@ -175,4 +216,3 @@ bronze_inventory = spark.createDataFrame(
 display(bronze_inventory.orderBy("table_name"))
 
 # COMMAND ----------
-

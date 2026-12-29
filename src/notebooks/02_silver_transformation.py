@@ -11,6 +11,7 @@ allowed_catalogs = {
     "parcelpulse_dev",
     "parcelpulse_test",
     "parcelpulse_prod",
+    "parcelpulse_mwaa",
 }
 
 if catalog not in allowed_catalogs:
@@ -810,4 +811,3 @@ sla_validation = spark.sql(
 display(sla_validation)
 
 # COMMAND ----------
-
